@@ -1,0 +1,53 @@
+-- Кирпич: hp, реакция на "hit", разрушение и сообщение main.
+-- Контракт: CONTRACTS.md §4. Свойства задаются при factory.create (hp, anim).
+go.property("hp", 1)                     -- запас прочности (число попаданий)
+go.property("anim", hash("brick_red"))   -- анимация спрайта по цвету ряда
+local juice = require("settings.juice")
+
+local MSG_HIT = hash("hit")
+local MSG_BRICK_DESTROYED = hash("brick_destroyed")
+local MSG_PLAY_ANIMATION = hash("play_animation")
+
+function init(self)
+  self.hp_left = self.hp
+  self.start_hp = self.hp
+  self.dead = false
+  -- адрес резолвим в init: на верхнем уровне модуля socket не определён
+  self.main_url = msg.url("/main#script")
+  -- цвет кирпича по ряду (анимация из атласа)
+  msg.post("#sprite", MSG_PLAY_ANIMATION, {id = self.anim})
+end
+
+function on_message(self, message_id, message, sender)
+  if message_id == MSG_HIT then
+    if self.dead then
+      return
+    end
+    self.hp_left = self.hp_left - 1
+    if self.hp_left <= 0 then
+      self.dead = true
+      msg.post(self.main_url, MSG_BRICK_DESTROYED, {
+        start_hp = self.start_hp,
+        pos = go.get_position(),
+        anim = self.anim,   -- цвет для осколков (juice, задача #17)
+        impact = message.impact,
+        velocity = message.velocity,
+      })
+      go.delete()
+    else
+      -- Повреждение остаётся видимым даже в Off; в A/B добавляется короткий отклик.
+      local settled = vmath.vector4(0.55, 0.55, 0.55, 1)
+      if juice.is_off() then
+        go.set("#sprite", "tint", settled)
+      else
+        go.set("#sprite", "tint", vmath.vector4(1, 1, 1, 1))
+        go.animate("#sprite", "tint", go.PLAYBACK_ONCE_FORWARD, settled,
+          go.EASING_OUTQUAD, 0.18)
+        local amount = juice.is_overdrive() and 0.08 or 0.04
+        go.set("#sprite", "scale", vmath.vector3(1 + amount, 1 - amount, 1))
+        go.animate("#sprite", "scale", go.PLAYBACK_ONCE_FORWARD,
+          vmath.vector3(1, 1, 1), go.EASING_OUTQUAD, 0.12)
+      end
+    end
+  end
+end

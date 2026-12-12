@@ -1,0 +1,33 @@
+-- Осколок кирпича. Создаётся фабрикой main.script при разрушении кирпича.
+-- Свойства приходят из factory.create: цвет (anim), начальная скорость (vel), время жизни (life).
+-- Своего collisionobject у осколка нет — он не влияет на мяч и не стоит физике ничего.
+go.property("anim", hash("brick_red"))              -- какая анимация атласа (цвет кирпича)
+go.property("vel", vmath.vector3(0, 0, 0))          -- начальная скорость, px/s
+go.property("life", 0.7)                            -- сколько живёт, с
+go.property("shard_scale", 0.22)                    -- размер осколка относительно кирпича
+
+local GRAVITY = -900          -- осколки падают вниз, px/s^2
+local MSG_PLAY_ANIMATION = hash("play_animation")
+
+function init(self)
+  msg.post("#sprite", MSG_PLAY_ANIMATION, {id = self.anim})
+  go.set_scale(vmath.vector3(self.shard_scale, self.shard_scale, 1))
+  self.velocity = self.vel
+  self.age = 0
+  -- затухание: прозрачность 1 -> 0 за время жизни
+  go.animate("#sprite", "tint", go.PLAYBACK_ONCE_FORWARD,
+    vmath.vector4(1, 1, 1, 0), go.EASING_LINEAR, self.life)
+end
+
+function update(self, dt)
+  self.age = self.age + dt
+  if self.age >= self.life then
+    go.delete()
+    return
+  end
+  local v = self.velocity
+  v.y = v.y + GRAVITY * dt
+  self.velocity = v
+  local p = go.get_position()
+  go.set_position(vmath.vector3(p.x + v.x * dt, p.y + v.y * dt, p.z))
+end

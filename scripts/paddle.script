@@ -1,0 +1,92 @@
+-- Ракетка: движение за курсором мыши и клавишами left/right (CONTRACTS.md §4: «двигает по X
+-- за курсором/клавишами»).
+-- Кламп X в [PADDLE_MIN_X, PADDLE_MAX_X] (стены x=0 и x=640, ширина ракетки 96).
+-- Договорённость с ball.script: мяч до запуска берёт позицию ракетки
+-- через go.get_position("/paddle") (paddle — инстанс верхнего уровня в main.collection).
+--
+-- ВАЖНО: в Defold 1.9.8 нет привязки MOUSE_MOVE (enum dmInputDDF.Mouse её не содержит,
+-- bob build падает), поэтому чистое движение курсора приходит в on_input с action_id = nil
+-- и заполненными action.x / action.y. Именно его и обрабатываем, чтобы ракетка ехала
+-- за курсором без нажатой кнопки; MOUSE_BUTTON_LEFT → "touch" остаётся для запуска мяча
+-- и для перетаскивания (drag).
+local juice = require("settings.juice")
+
+local PADDLE_SPEED = 600
+local PADDLE_MIN_X = 48
+local PADDLE_MAX_X = 640 - 48
+local PADDLE_Y = 60
+local PADDLE_IMPACT_Y = 180
+
+local function clamp_x(x)
+  return math.max(PADDLE_MIN_X, math.min(PADDLE_MAX_X, x))
+end
+
+-- Поставить ракетку по X курсора (с клампом), Y всегда PADDLE_Y.
+local function follow_cursor(self, x)
+  local pos = go.get_position()
+  local target = clamp_x(x)
+  if math.abs(pos.x - target) > 0.01 then
+    go.set_position(vmath.vector3(target, PADDLE_Y, pos.z))
+  end
+end
+
+local function play_impact(self, strength)
+  if juice.is_off() or self.impacting then
+    return
+  end
+  self.impacting = true
+  local s = strength or (juice.is_overdrive() and 1.0 or 0.65)
+  local sx = 1 + 0.10 * s
+  local sy = 1 - 0.22 * s
+  go.set("#sprite", "scale", vmath.vector3(sx, sy, 1))
+  go.animate("#sprite", "scale", go.PLAYBACK_ONCE_FORWARD,
+    vmath.vector3(1, 1, 1), go.EASING_OUTELASTIC, 0.14, 0, function()
+      self.impacting = false
+    end)
+end
+
+function init(self)
+  msg.post(".", "acquire_input_focus")
+  self.move_left = false
+  self.move_right = false
+  self.impacting = false
+end
+
+function update(self, dt)
+  local dir = 0
+  if self.move_left then dir = dir - 1 end
+  if self.move_right then dir = dir + 1 end
+  if dir ~= 0 then
+    local pos = go.get_position()
+    local x = clamp_x(pos.x + dir * PADDLE_SPEED * dt)
+    go.set_position(vmath.vector3(x, PADDLE_Y, pos.z))
+  end
+end
+
+function on_input(self, action_id, action)
+  if action_id == nil then
+    -- движение курсора мыши: привязки нет, приходят action.x и action.y
+    if action.x and action.y then
+      follow_cursor(self, action.x)
+    end
+    return
+  end
+  if action_id == hash("touch") then
+    -- ЛКМ: и запуск мяча, и перетаскивание ракетки; у SPACE координаты нулевые — не трогаем
+    if action.x and action.y and action.x > 0 and action.y <= PADDLE_IMPACT_Y then
+      follow_cursor(self, action.x)
+    end
+  elseif action_id == hash("left") then
+    if action.pressed then self.move_left = true end
+    if action.released then self.move_left = false end
+  elseif action_id == hash("right") then
+    if action.pressed then self.move_right = true end
+    if action.released then self.move_right = false end
+  end
+end
+
+function on_message(self, message_id, message, sender)
+  if message_id == hash("paddle_impact") then
+    play_impact(self, message.strength)
+  end
+end

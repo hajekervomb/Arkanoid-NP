@@ -1,0 +1,78 @@
+-- Тряска экрана. Работает со штатным default.render_script: он понимает сообщение
+-- "set_view_projection" и подменяет view и projection мировой камеры. GUI-камера отдельная,
+-- поэтому HUD при тряске не дрожит — это и нужно.
+--
+-- Грабля (проверено прогоном): в render-скрипт message обязан содержать ПОВЕ с полями
+--   id = hash("set_view_projection"), view = matrix4, projection = matrix4
+-- Без projection скрипт падает с «Field projection not specified in table», а вызов
+-- msg.post("@render:", hash("..."), {...}) без id — с «Field id not specified in table».
+local MSG_SHAKE = hash("shake")
+local MSG_SHAKE_STOP = hash("shake_stop")
+local MSG_SET_VIEW_PROJ = hash("set_view_projection")
+local TARGET = "@render:"
+
+local WIDTH = sys.get_config_int("display.width", 640)
+local HEIGHT = sys.get_config_int("display.height", 960)
+local NEAR = -1
+local FAR = 1
+
+-- Проекция мира (stretch, как в default.render_script) без сдвига.
+local function base_projection()
+  return vmath.matrix4_orthographic(0, WIDTH, 0, HEIGHT, NEAR, FAR)
+end
+
+local function post_view(dx, dy)
+  msg.post(TARGET, MSG_SET_VIEW_PROJ, {
+    id = MSG_SET_VIEW_PROJ,
+    view = vmath.matrix4_translation(vmath.vector3(dx, dy, 0)),
+    projection = base_projection(),
+  })
+end
+
+function init(self)
+  self.amplitude = 0
+  self.duration = 0
+  self.time = 0
+  self.shaking = false
+end
+
+function update(self, dt)
+  if not self.shaking then
+    return
+  end
+  self.time = self.time + dt
+  local k = 1 - self.time / self.duration
+  if k <= 0 then
+    self.shaking = false
+    self.amplitude = 0
+    post_view(0, 0)   -- вернуть камеру на место
+    return
+  end
+  local a = self.amplitude * k
+  local dx = (math.random() * 2 - 1) * a
+  local dy = (math.random() * 2 - 1) * a
+  post_view(dx, dy)
+end
+
+function on_message(self, message_id, message, sender)
+  if message_id == MSG_SHAKE then
+    local strength = message.strength or 4
+    -- Новая тряска сильнее текущей — начинаем заново, слабее — не перебиваем.
+    if (not self.shaking) or strength >= self.amplitude then
+      self.amplitude = strength
+      self.duration = message.duration or 0.2
+      self.time = 0
+      self.shaking = true
+    end
+  elseif message_id == MSG_SHAKE_STOP then
+    self.shaking = false
+    self.amplitude = 0
+    post_view(0, 0)
+  end
+end
+
+function final(self)
+  if self.shaking then
+    post_view(0, 0)
+  end
+end

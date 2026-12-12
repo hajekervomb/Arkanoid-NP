@@ -1,0 +1,3 @@
+tile_set: "/assets/atlas/arkanoid.atlas"
+default_animation: "ball"
+blend_mode: BLEND_MODE_ALPHA

@@ -1,7 +1,10 @@
-# This .gitignore file should be placed at the root of your Unity project directory
-#
-# Get latest from https://github.com/github/gitignore/blob/master/Unity.gitignore
-#
+tools/bob.jar
+tools/dmengine.exe
+.scratch/
+build/
+*.tmp
+
+# Unity generated files (kept from the repository's initial template)
 /[Ll]ibrary/
 /[Tt]emp/
 /[Oo]bj/
@@ -32,7 +35,6 @@ ExportedObj/
 *.unityproj
 *.sln
 *.suo
-*.tmp
 *.user
 *.userprefs
 *.pidb
@@ -57,4 +59,3 @@ sysinfo.txt
 
 # Crashlytics generated file
 crashlytics-build.properties
-

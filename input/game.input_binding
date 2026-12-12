@@ -1,0 +1,32 @@
+key_trigger {
+  input: KEY_SPACE
+  action: "touch"
+}
+mouse_trigger {
+  input: MOUSE_BUTTON_LEFT
+  action: "touch"
+}
+key_trigger {
+  input: KEY_LEFT
+  action: "left"
+}
+key_trigger {
+  input: KEY_RIGHT
+  action: "right"
+}
+key_trigger {
+  input: KEY_M
+  action: "juice_menu"
+}
+key_trigger {
+  input: KEY_1
+  action: "juice_1"
+}
+key_trigger {
+  input: KEY_2
+  action: "juice_2"
+}
+key_trigger {
+  input: KEY_3
+  action: "juice_3"
+}

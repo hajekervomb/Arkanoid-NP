@@ -1,2 +1,33 @@
-# Auto detect text files and perform LF normalization
+# Auto detect text files and normalize line endings.
 * text=auto
+
+# Батники Windows должны оставаться в CRLF: cmd.exe не выполняет .cmd/.bat с LF-переводами
+# (симптом: "'ка' is not recognized as an internal or external command", файл «не работает»).
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# PowerShell-скрипты: CRLF + встроенный BOM нужен PowerShell 5.1, иначе он не парсит
+# кириллицу в комментариях/строках ("Missing closing '}'").
+*.ps1 text eol=crlf
+
+# Всё остальное в репозитории — LF, чтобы не плодить шум в диффах.
+*.md text eol=lf
+*.lua text eol=lf
+*.script text eol=lf
+*.gui_script text eol=lf
+*.go text eol=lf
+*.collection text eol=lf
+*.gui text eol=lf
+*.atlas text eol=lf
+*.font text eol=lf
+*.collisionobject text eol=lf
+*.sprite text eol=lf
+*.input_binding text eol=lf
+*.project text eol=lf
+*.py text eol=lf
+
+# Движок и сборщик — бинарники, diff не нужен.
+*.jar binary
+*.exe binary
+*.png binary
+*.ttf binary

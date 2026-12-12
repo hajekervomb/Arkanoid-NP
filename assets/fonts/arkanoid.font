@@ -1,0 +1,4 @@
+font: "/assets/fonts/arial.ttf"
+material: "/builtins/fonts/font.material"
+size: 24
+antialias: 1

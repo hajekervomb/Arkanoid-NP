@@ -1,0 +1,27 @@
+images {
+  image: "/assets/atlas/img/ball.png"
+}
+images {
+  image: "/assets/atlas/img/paddle.png"
+}
+images {
+  image: "/assets/atlas/img/brick_red.png"
+}
+images {
+  image: "/assets/atlas/img/brick_orange.png"
+}
+images {
+  image: "/assets/atlas/img/brick_yellow.png"
+}
+images {
+  image: "/assets/atlas/img/brick_green.png"
+}
+images {
+  image: "/assets/atlas/img/brick_cyan.png"
+}
+images {
+  image: "/assets/atlas/img/brick_blue.png"
+}
+margin: 0
+extrude_borders: 0
+inner_padding: 0

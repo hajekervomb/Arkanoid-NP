@@ -1,0 +1,200 @@
+-- HUD: счёт, жизни, комбо, три стиля juice и экраны состояний.
+-- Сообщения: update_score, update_lives, update_combo, game_ready, game_start,
+-- level_clear, game_win, game_over, juice_state, score_popup, clear_fx.
+local MSG_START = "Press SPACE / click to start"
+local MAX_POPUPS = 3
+local POPUP_LIFE = 0.60
+local MENU_ROWS = { "menu_off", "menu_punch", "menu_overdrive" }
+local STYLE_LABELS = { "OFF", "PUNCH", "OVERDRIVE" }
+local ROW_PREFIX = { "1   ", "2   ", "3   " }
+local COLOR_SELECTED = vmath.vector4(1.0, 0.78, 0.22, 1.0)
+local COLOR_IDLE = vmath.vector4(0.76, 0.76, 0.76, 1.0)
+local COMBO_COLORS = {
+  [1] = vmath.vector4(0.45, 0.95, 1.0, 1.0),
+  [2] = vmath.vector4(1.0, 0.92, 0.35, 1.0),
+  [3] = vmath.vector4(1.0, 0.60, 0.25, 1.0),
+  [4] = vmath.vector4(1.0, 0.42, 0.75, 1.0),
+}
+
+local function node(id)
+  return gui.get_node(id)
+end
+
+local function set_text(id, text)
+  local n = node(id)
+  if n then
+    gui.set_text(n, text)
+  end
+end
+
+local function set_enabled(id, enabled)
+  local n = node(id)
+  if n then
+    gui.set_enabled(n, enabled)
+  end
+end
+
+local function clear_popups(self)
+  for i = #self.popups, 1, -1 do
+    gui.delete_node(self.popups[i].node)
+  end
+  self.popups = {}
+end
+
+local function spawn_popup(self, pos, text)
+  local template = node("popup")
+  if not template then
+    return
+  end
+  if #self.popups >= MAX_POPUPS then
+    gui.delete_node(self.popups[1].node)
+    table.remove(self.popups, 1)
+  end
+
+  local floaty = gui.clone(template)
+  local x = pos.x or 320
+  local y = pos.y or 480
+  gui.set_position(floaty, vmath.vector3(x, y, 0))
+  gui.set_text(floaty, text)
+  gui.set_color(floaty, vmath.vector4(1, 1, 0.6, 1))
+  gui.set_enabled(floaty, true)
+  table.insert(self.popups, { node = floaty, x = x, y = y, age = 0 })
+end
+
+local function refresh_combo(self)
+  local chain = self.combo_chain or 0
+  local mult = self.combo_mult or 1
+  local visible = chain > 0 and not self.menu_open and not self.message_visible
+  local combo_node = node("combo")
+  if combo_node then
+    gui.set_color(combo_node, COMBO_COLORS[mult] or COMBO_COLORS[1])
+  end
+  set_text("combo", string.format("CHAIN %d   x%d", chain, mult))
+  set_enabled("combo", visible)
+end
+
+local function refresh_style(self)
+  local index = self.mode_index or 3
+  if index < 1 or index > #STYLE_LABELS then
+    index = 3
+  end
+  self.mode_index = index
+
+  local button_text = "JUICE: OFF"
+  if index == 2 then
+    button_text = "JUICE: A / PUNCH"
+  elseif index == 3 then
+    button_text = "JUICE: B / OVERDRIVE"
+  end
+  set_text("style_button", button_text)
+
+  for i, id in ipairs(MENU_ROWS) do
+    local n = node(id)
+    if n then
+      gui.set_text(n, ROW_PREFIX[i] .. STYLE_LABELS[i])
+      gui.set_color(n, i == index and COLOR_SELECTED or COLOR_IDLE)
+      gui.set_enabled(n, self.menu_open == true)
+    end
+  end
+  set_enabled("menu_title", self.menu_open == true)
+  set_enabled("menu_hint", self.menu_open == true)
+  refresh_combo(self)
+end
+
+local function show_message(self, text)
+  set_text("message", text)
+  set_enabled("message", true)
+  self.message_visible = true
+  refresh_combo(self)
+end
+
+local function hide_message(self)
+  set_text("message", "")
+  set_enabled("message", false)
+  self.message_visible = false
+  refresh_combo(self)
+end
+
+function init(self)
+  self.score = 0
+  self.lives = 3
+  self.combo_chain = 0
+  self.combo_mult = 1
+  self.mode_index = 3
+  self.menu_open = false
+  self.message_visible = true
+  self.popups = {}
+
+  set_text("score", "Score: 0")
+  set_text("lives", "Lives: 3")
+  show_message(self, MSG_START)
+  refresh_style(self)
+
+  set_enabled("menu_title", false)
+  set_enabled("menu_hint", false)
+  for _, id in ipairs(MENU_ROWS) do
+    set_enabled(id, false)
+  end
+  set_enabled("popup", false)
+end
+
+function update(self, dt)
+  -- Popup остаётся лёгкой GUI-нодой: максимум три на экране, короткое затухание.
+  for i = #self.popups, 1, -1 do
+    local item = self.popups[i]
+    item.age = item.age + dt
+    local t = item.age / POPUP_LIFE
+    if t >= 1 then
+      gui.delete_node(item.node)
+      table.remove(self.popups, i)
+    else
+      local ease = 1 - (1 - t) * (1 - t)
+      gui.set_position(item.node, vmath.vector3(item.x, item.y + 48 * ease, 0))
+      gui.set_color(item.node, vmath.vector4(1, 1, 0.6, 1 - t))
+    end
+  end
+end
+
+function on_message(self, message_id, message, sender)
+  if message_id == hash("update_score") then
+    self.score = message.score or self.score
+    set_text("score", "Score: " .. self.score)
+  elseif message_id == hash("update_lives") then
+    self.lives = message.lives or self.lives
+    set_text("lives", "Lives: " .. self.lives)
+  elseif message_id == hash("update_combo") then
+    self.combo_chain = message.chain or 0
+    self.combo_mult = message.mult or 1
+    refresh_combo(self)
+  elseif message_id == hash("game_ready") then
+    self.menu_open = false
+    clear_popups(self)
+    show_message(self, MSG_START)
+    refresh_style(self)
+  elseif message_id == hash("game_start") then
+    clear_popups(self)
+    hide_message(self)
+  elseif message_id == hash("level_clear") then
+    self.menu_open = false
+    clear_popups(self)
+    self.combo_chain = 0
+    self.combo_mult = 1
+    local skip_hint = (message.duration or 0) > 0.35 and "\nTap to continue" or ""
+    show_message(self, "LEVEL CLEAR\n" .. tostring(message.score or self.score) .. " pts" .. skip_hint)
+    refresh_style(self)
+  elseif message_id == hash("game_win") then
+    clear_popups(self)
+    show_message(self, "YOU WIN!\nSCORE " .. tostring(message.score or self.score) .. "\nTap to play again")
+  elseif message_id == hash("game_over") then
+    clear_popups(self)
+    show_message(self, "GAME OVER\nSCORE " .. tostring(message.score or self.score) .. "\nTap to retry")
+  elseif message_id == hash("juice_state") then
+    self.menu_open = message.open == true
+    self.mode_index = message.mode_index or self.mode_index
+    refresh_style(self)
+  elseif message_id == hash("score_popup") then
+    spawn_popup(self, message.pos or vmath.vector3(320, 480, 0), message.text or "+50")
+  elseif message_id == hash("clear_fx") then
+    clear_popups(self)
+  end
+end

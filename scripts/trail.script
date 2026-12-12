@@ -1,0 +1,24 @@
+-- Короткий визуальный след мяча для B/Overdrive.
+-- Не имеет collisionobject, поэтому не влияет на физику и не может задеть мяч.
+go.property("life", 0.16)
+go.property("trail_scale", 0.62)
+
+local MSG_PLAY_ANIMATION = hash("play_animation")
+local TRAIL_START = vmath.vector4(0.35, 0.92, 1.0, 0.50)
+local TRAIL_END = vmath.vector4(0.55, 0.95, 1.0, 0.0)
+
+function init(self)
+  msg.post("#sprite", MSG_PLAY_ANIMATION, {id = hash("ball")})
+  go.set_scale(vmath.vector3(self.trail_scale, self.trail_scale, 1))
+  go.set("#sprite", "tint", TRAIL_START)
+  go.animate("#sprite", "tint", go.PLAYBACK_ONCE_FORWARD,
+    TRAIL_END, go.EASING_LINEAR, self.life)
+  self.age = 0
+end
+
+function update(self, dt)
+  self.age = self.age + dt
+  if self.age >= self.life then
+    go.delete()
+  end
+end

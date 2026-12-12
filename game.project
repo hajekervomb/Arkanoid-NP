@@ -1,0 +1,25 @@
+[bootstrap]
+main_collection = /main/main.collectionc
+
+[display]
+width = 640
+height = 960
+high_dpi = 0
+
+[project]
+title = Arkanoid
+
+[physics]
+scale = 0.02
+gravity_y = 0.0
+
+[script]
+shared_state = 1
+
+[windows]
+app_icon = 
+
+[render]
+clear_color_red = 0.0
+clear_color_green = 0.0
+clear_color_blue = 0.0

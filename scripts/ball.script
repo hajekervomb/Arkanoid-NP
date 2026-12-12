@@ -1,0 +1,217 @@
+-- Логика мяча. Запуск централизован в main, поэтому меню и кнопки HUD
+-- не могут случайно выпустить мяч.
+local juice = require("settings.juice")
+
+local BALL_SPEED = 420
+local ATTACH_OFFSET_Y = 20
+local MIN_VY_FACTOR = 0.15
+local MIN_VX_FACTOR = 0.25
+local PADDLE_BOUNCE_ANGLE = 45
+local LOST_Y = -20
+local LAUNCH_ANGLE_DEG = 75
+local LAUNCH_ANGLE_SPREAD = 15
+local PADDLE_HALF_W = 48
+local TRAIL_INTERVAL = 0.045
+local HITSTOP_OVERDRIVE = 0.024
+
+local PUNCH_A = vmath.vector3(1.18, 0.84, 1)
+local PUNCH_B = vmath.vector3(1.32, 0.72, 1)
+local PUNCH_TIME = 0.12
+
+local function set_attached_position(self)
+  local paddle_pos = go.get_position(self.paddle_url)
+  go.set_position(vmath.vector3(paddle_pos.x, paddle_pos.y + ATTACH_OFFSET_Y, 0))
+end
+
+local function punch(self)
+  if juice.is_off() or self.punching then
+    return
+  end
+  self.punching = true
+  local target_scale = juice.is_overdrive() and PUNCH_B or PUNCH_A
+  go.set("#sprite", "scale", target_scale)
+  go.animate("#sprite", "scale", go.PLAYBACK_ONCE_FORWARD,
+    vmath.vector3(1, 1, 1), go.EASING_OUTELASTIC, PUNCH_TIME * 2.5, 0,
+    function()
+      self.punching = false
+    end)
+end
+
+local function launch(self)
+  if self.state ~= "attached" then
+    return
+  end
+  self.state = "flying"
+  self.trail_accumulator = 0
+  local angle = math.rad(LAUNCH_ANGLE_DEG + (math.random() * 2 - 1) * LAUNCH_ANGLE_SPREAD)
+  local vx = BALL_SPEED * math.cos(angle)
+  local vy = BALL_SPEED * math.sin(angle)
+  go.set("#collisionobject", "linear_velocity", vmath.vector3(vx, vy, 0))
+end
+
+local function normalize_velocity(self)
+  local v = go.get("#collisionobject", "linear_velocity")
+  local len = vmath.length(vmath.vector3(v.x, v.y, 0))
+  if len < 1 then
+    v = vmath.vector3(0, BALL_SPEED, 0)
+  else
+    v = v * (BALL_SPEED / len)
+  end
+
+  local min_vx = MIN_VX_FACTOR * BALL_SPEED
+  if math.abs(v.x) < min_vx then
+    local sign
+    if v.x > 0 then
+      sign = 1
+    elseif v.x < 0 then
+      sign = -1
+    else
+      sign = math.random() < 0.5 and -1 or 1
+    end
+    v.x = min_vx * sign
+    local vy = math.sqrt(math.max(BALL_SPEED * BALL_SPEED - v.x * v.x, 0))
+    v.y = v.y >= 0 and vy or -vy
+  end
+
+  local min_vy = MIN_VY_FACTOR * BALL_SPEED
+  if math.abs(v.y) < min_vy then
+    local sign = v.y >= 0 and 1 or -1
+    v.y = min_vy * sign
+    local vx = math.sqrt(math.max(BALL_SPEED * BALL_SPEED - v.y * v.y, 0))
+    v.x = v.x >= 0 and vx or -vx
+  end
+  v.z = 0
+  go.set("#collisionobject", "linear_velocity", v)
+end
+
+-- B-only micro-pause: мяч замирает на 24 мс после контакта с ракеткой или кирпичом.
+-- Сохраняем уже рассчитанную скорость и восстанавливаем её следующим кадром.
+local function hold_for_hitstop(self)
+  if not juice.is_overdrive() then
+    return
+  end
+  local velocity = go.get("#collisionobject", "linear_velocity")
+  self.hitstop_velocity = vmath.vector3(velocity.x, velocity.y, 0)
+  if self.hitstop_left <= 0 then
+    self.hitstop_left = HITSTOP_OVERDRIVE
+  end
+  go.set("#collisionobject", "linear_velocity", vmath.vector3(0, 0, 0))
+end
+
+local function release_hitstop(self)
+  if self.hitstop_velocity then
+    go.set("#collisionobject", "linear_velocity", self.hitstop_velocity)
+    self.hitstop_velocity = nil
+  end
+  self.hitstop_left = 0
+end
+
+local function bounce_off_paddle(self, message)
+  local ball_pos = go.get_position()
+  local paddle_pos = message.other_position
+  local offset = (ball_pos.x - paddle_pos.x) / PADDLE_HALF_W
+  if offset > 1 then
+    offset = 1
+  elseif offset < -1 then
+    offset = -1
+  end
+
+  local angle = math.rad(90 - PADDLE_BOUNCE_ANGLE * offset)
+  local vx = BALL_SPEED * math.cos(angle)
+  local vy = math.abs(BALL_SPEED * math.sin(angle))
+  local min_vx = MIN_VX_FACTOR * BALL_SPEED
+  if math.abs(vx) < min_vx then
+    local sign
+    if offset > 0.01 then
+      sign = 1
+    elseif offset < -0.01 then
+      sign = -1
+    else
+      sign = math.random() < 0.5 and -1 or 1
+    end
+    vx = min_vx * sign
+    vy = math.sqrt(math.max(BALL_SPEED * BALL_SPEED - vx * vx, 0))
+  end
+  go.set("#collisionobject", "linear_velocity", vmath.vector3(vx, vy, 0))
+  return offset
+end
+
+function init(self)
+  self.state = "attached"
+  self.paddle_url = msg.url("/paddle")
+  self.main_url = msg.url("/main#script")
+  self.punching = false
+  self.trail_accumulator = 0
+  self.hitstop_left = 0
+  self.hitstop_velocity = nil
+  go.set("#collisionobject", "linear_velocity", vmath.vector3(0, 0, 0))
+end
+
+function update(self, dt)
+  if self.state == "attached" then
+    set_attached_position(self)
+  elseif self.state == "flying" then
+    if self.hitstop_left > 0 then
+      self.hitstop_left = self.hitstop_left - dt
+      if self.hitstop_left > 0 and juice.is_overdrive() then
+        go.set("#collisionobject", "linear_velocity", vmath.vector3(0, 0, 0))
+        return
+      end
+      release_hitstop(self)
+    end
+    normalize_velocity(self)
+    if juice.is_overdrive() then
+      self.trail_accumulator = self.trail_accumulator + dt
+      if self.trail_accumulator >= TRAIL_INTERVAL then
+        self.trail_accumulator = 0
+        msg.post(self.main_url, "trail_emit", {pos = go.get_position()})
+      end
+    end
+
+    local pos = go.get_position()
+    if pos.y < LOST_Y then
+      msg.post(self.main_url, "ball_lost", {
+        ball_id = go.get_id(),
+        pos = pos,
+      })
+      go.delete()
+    end
+  end
+end
+
+function on_message(self, message_id, message, sender)
+  if message_id == hash("launch") then
+    launch(self)
+  elseif message_id == hash("collision_response") and self.state == "flying" then
+    local ball_pos = go.get_position()
+    local velocity = go.get("#collisionobject", "linear_velocity")
+
+    if message.group == hash("brick") then
+      msg.post(message.other_id, "hit", {
+        impact = ball_pos,
+        velocity = vmath.vector3(velocity.x, velocity.y, 0),
+      })
+    elseif message.group == hash("paddle") then
+      local offset = bounce_off_paddle(self, message)
+      msg.post(self.main_url, "paddle_hit", {
+        pos = ball_pos,
+        offset = offset,
+        ball_id = go.get_id(),
+      })
+    elseif message.group == hash("wall") then
+      msg.post(self.main_url, "wall_hit", {
+        pos = ball_pos,
+        ball_id = go.get_id(),
+      })
+    end
+
+    if message.group == hash("brick") or message.group == hash("paddle") then
+      hold_for_hitstop(self)
+    end
+
+    punch(self)
+  end
+end
+
+function final(self)
+end

@@ -1,0 +1,603 @@
+-- Менеджер игры: start -> playing -> level_clear -> win/lose.
+-- Juice имеет три стиля (Off/Punch/Overdrive), но не меняет физику и экономику.
+local level = require("level.level1")
+local juice = require("settings.juice")
+
+local LIVES_START = 3
+local SCORE_BY_HP = {50, 100}
+local BALL_SPAWN_OFFSET = 20
+local COMBO_WINDOW = 1.5
+local CLEAR_TAP_DELAY = 0.35
+local CLEAR_DURATION = {0.30, 0.65, 0.95}
+local MAX_SHARDS = 56
+local MAX_TRAILS = 28
+local TRAIL_LIFE = 0.16
+local TRAIL_SCALE = 0.62
+local CLEAR_CONFETTI = 22
+local CONFETTI_ANIMS = {
+  "brick_red",
+  "brick_orange",
+  "brick_yellow",
+  "brick_green",
+  "brick_cyan",
+  "brick_blue",
+}
+
+local HUD_URL = "/hud#gui"
+local PADDLE_URL = "/paddle"
+local PADDLE_SCRIPT_URL = "/paddle#script"
+
+local MSG_GAME_READY = hash("game_ready")
+local MSG_GAME_START = hash("game_start")
+local MSG_UPDATE_SCORE = hash("update_score")
+local MSG_UPDATE_LIVES = hash("update_lives")
+local MSG_UPDATE_COMBO = hash("update_combo")
+local MSG_GAME_WIN = hash("game_win")
+local MSG_LEVEL_CLEAR = hash("level_clear")
+local MSG_GAME_OVER = hash("game_over")
+local MSG_BRICK_DESTROYED = hash("brick_destroyed")
+local MSG_BALL_LOST = hash("ball_lost")
+local MSG_SHAKE = hash("shake")
+local MSG_SHAKE_STOP = hash("shake_stop")
+local MSG_POPUP = hash("score_popup")
+local MSG_JUICE_STATE = hash("juice_state")
+local MSG_CLEAR_FX = hash("clear_fx")
+local MSG_PADDLE_HIT = hash("paddle_hit")
+local MSG_WALL_HIT = hash("wall_hit")
+local MSG_TRAIL_EMIT = hash("trail_emit")
+
+-- Сенсорные зоны HUD. Координаты совпадают с gui/hud.gui.
+local STYLE_BUTTON = {min_x = 170, max_x = 470, min_y = 858, max_y = 914}
+local STYLE_ROWS = {
+  {index = 1, min_x = 0, max_x = 640, min_y = 670, max_y = 730},
+  {index = 2, min_x = 0, max_x = 640, min_y = 610, max_y = 670},
+  {index = 3, min_x = 0, max_x = 640, min_y = 550, max_y = 610},
+}
+
+local SHAKES = {
+  paddle = {
+    punch = {strength = 1.4, duration = 0.07},
+    overdrive = {strength = 2.4, duration = 0.08},
+  },
+  wall = {
+    punch = {strength = 0, duration = 0},
+    overdrive = {strength = 1.0, duration = 0.04},
+  },
+  destroy = {
+    punch = {strength = 2.2, duration = 0.10},
+    overdrive = {strength = 4.0, duration = 0.14},
+  },
+  lost = {
+    punch = {strength = 3.6, duration = 0.16},
+    overdrive = {strength = 5.6, duration = 0.20},
+  },
+  clear = {
+    punch = {strength = 1.8, duration = 0.18},
+    overdrive = {strength = 3.8, duration = 0.24},
+  },
+}
+
+local function delete_ids(ids)
+  for _, id in ipairs(ids) do
+    if id and go.exists(id) then
+      go.delete(id)
+    end
+  end
+  return {}
+end
+
+local function prune_ids(ids)
+  local kept = {}
+  for _, id in ipairs(ids) do
+    if go.exists(id) then
+      table.insert(kept, id)
+    end
+  end
+  return kept
+end
+
+local function active_ball_count(self)
+  self.ball_ids = prune_ids(self.ball_ids)
+  return #self.ball_ids
+end
+
+local function clear_balls(self)
+  self.ball_ids = delete_ids(self.ball_ids)
+end
+
+local function clear_effects(self)
+  self.shard_ids = delete_ids(self.shard_ids)
+  self.trail_ids = delete_ids(self.trail_ids)
+  if self.hud_synced then
+    msg.post(HUD_URL, MSG_CLEAR_FX)
+  end
+end
+
+local function clear_level(self)
+  self.brick_ids = delete_ids(self.brick_ids)
+  clear_balls(self)
+  clear_effects(self)
+end
+
+local function combo_multiplier(chain)
+  if chain >= 8 then
+    return 4
+  elseif chain >= 4 then
+    return 3
+  elseif chain >= 2 then
+    return 2
+  end
+  return 1
+end
+
+local function sync_hud(self)
+  msg.post(HUD_URL, MSG_UPDATE_SCORE, {score = self.score})
+  msg.post(HUD_URL, MSG_UPDATE_LIVES, {lives = self.lives})
+  msg.post(HUD_URL, MSG_UPDATE_COMBO, {
+    chain = self.combo,
+    mult = combo_multiplier(self.combo),
+  })
+end
+
+local function sync_style(self)
+  msg.post(HUD_URL, MSG_JUICE_STATE, {
+    open = self.menu_open,
+    mode_index = juice.mode_index,
+  })
+  msg.post(HUD_URL, MSG_UPDATE_COMBO, {
+    chain = self.combo,
+    mult = combo_multiplier(self.combo),
+  })
+end
+
+local function reset_combo(self)
+  if self.combo == 0 then
+    return
+  end
+  self.combo = 0
+  self.combo_time_left = 0
+  msg.post(HUD_URL, MSG_UPDATE_COMBO, {chain = 0, mult = 1})
+end
+
+local function build_level(self)
+  for r = 1, level.rows do
+    local hp = level.row_hp[r]
+    local anim = hash(level.row_sprite[r])
+    for c = 1, level.cols do
+      local pos = vmath.vector3(
+        level.start_pos.x + level.brick_w / 2 + (c - 1) * (level.brick_w + level.gap),
+        level.start_pos.y - level.brick_h / 2 - (r - 1) * (level.brick_h + level.gap),
+        0)
+      local id = factory.create("#factory_brick", pos, nil, {hp = hp, anim = anim})
+      table.insert(self.brick_ids, id)
+      self.bricks_left = self.bricks_left + 1
+    end
+  end
+end
+
+local function spawn_ball(self)
+  local pos = go.get_position(PADDLE_URL)
+  pos.y = pos.y + BALL_SPAWN_OFFSET
+  local id = factory.create("#factory_ball", pos)
+  table.insert(self.ball_ids, id)
+end
+
+local function launch_balls(self)
+  for _, id in ipairs(self.ball_ids) do
+    if go.exists(id) then
+      msg.post(id, "launch")
+    end
+  end
+end
+
+local function set_menu_open(self, open)
+  self.menu_open = open
+  sync_style(self)
+end
+
+local function emit_shake(self, kind, force)
+  if juice.is_off() then
+    return
+  end
+  if not force and self.shake_cooldown > 0 then
+    return
+  end
+  local params = SHAKES[kind] and SHAKES[kind][juice.mode_id()]
+  if not params or params.strength <= 0 then
+    return
+  end
+  msg.post("#shake", MSG_SHAKE, {
+    strength = params.strength,
+    duration = params.duration,
+  })
+  self.shake_cooldown = 0.10
+end
+
+local function room_for_shard(self)
+  self.shard_ids = prune_ids(self.shard_ids)
+  return #self.shard_ids < MAX_SHARDS
+end
+
+local function spawn_shard(self, pos, vel, anim, scale, life)
+  if not room_for_shard(self) then
+    return
+  end
+  local id = factory.create("#factory_particle", pos, nil, {
+    anim = anim,
+    vel = vel,
+    life = life,
+    shard_scale = scale,
+  })
+  table.insert(self.shard_ids, id)
+end
+
+local function spawn_destroy_shards(self, pos, anim, impact, velocity)
+  if juice.is_off() then
+    return
+  end
+  local count = juice.is_overdrive() and 10 or 7
+  local speed_max = juice.is_overdrive() and 250 or 190
+  local life = juice.is_overdrive() and 0.72 or 0.55
+
+  local base_angle = math.pi / 2
+  if impact then
+    local dx = pos.x - impact.x
+    local dy = pos.y - impact.y
+    if dx * dx + dy * dy > 0.01 then
+      base_angle = math.atan2(dy, dx)
+    end
+  elseif velocity then
+    base_angle = math.atan2(-velocity.y, -velocity.x)
+  end
+
+  for i = 1, count do
+    local angle = base_angle + (i / (count + 1) - 0.5) * 2.1
+    angle = angle + (math.random() * 2 - 1) * 0.18
+    local speed = 80 + math.random() * math.max(1, speed_max - 80)
+    local z = -0.02
+    spawn_shard(
+      self,
+      vmath.vector3(pos.x, pos.y, z),
+      vmath.vector3(math.cos(angle) * speed, math.sin(angle) * speed, 0),
+      anim,
+      0.16 + math.random() * 0.10,
+      life)
+  end
+end
+
+local function spawn_sparks(self, pos, count, speed, life, scale)
+  if juice.is_off() or not pos then
+    return
+  end
+  for i = 1, count do
+    local angle = math.random() * math.pi * 2
+    local v = speed * (0.65 + math.random() * 0.35)
+    spawn_shard(
+      self,
+      vmath.vector3(pos.x, pos.y, -0.04),
+      vmath.vector3(math.cos(angle) * v, math.sin(angle) * v, 0),
+      hash("ball"),
+      scale,
+      life)
+  end
+end
+
+-- Финальная волна B: широкий, но ограниченный залп цветными осколками.
+-- Ядро мяча уже удалено в level_clear, поэтому конфетти не закрывает траекторию.
+local function spawn_clear_confetti(self)
+  if not juice.is_overdrive() then
+    return
+  end
+  for i = 1, CLEAR_CONFETTI do
+    local x = 36 + (i - 1) * (568 / (CLEAR_CONFETTI - 1))
+    local y = 590 + math.random() * 90
+    local angle = math.pi / 2 + (math.random() * 2 - 1) * 0.85
+    local speed = 165 + math.random() * 145
+    local anim = hash(CONFETTI_ANIMS[(i - 1) % #CONFETTI_ANIMS + 1])
+    spawn_shard(
+      self,
+      vmath.vector3(x, y, -0.12),
+      vmath.vector3(math.cos(angle) * speed, math.sin(angle) * speed, 0),
+      anim,
+      0.10 + math.random() * 0.08,
+      1.02)
+  end
+end
+
+local function show_popup(self, pos, points)
+  if juice.is_off() then
+    return
+  end
+  msg.post(HUD_URL, MSG_POPUP, {pos = pos, text = "+" .. tostring(points)})
+end
+
+local function spawn_trail(self, pos)
+  if not juice.is_overdrive() or self.state ~= "playing" then
+    return
+  end
+  self.trail_ids = prune_ids(self.trail_ids)
+  if #self.trail_ids >= MAX_TRAILS then
+    return
+  end
+  local id = factory.create(
+    "#factory_trail",
+    vmath.vector3(pos.x, pos.y, -0.08),
+    nil,
+    {life = TRAIL_LIFE, trail_scale = TRAIL_SCALE})
+  table.insert(self.trail_ids, id)
+end
+
+local function reset_game(self)
+  clear_level(self)
+  self.menu_open = false
+  self.state = "start"
+  self.score = 0
+  self.lives = LIVES_START
+  self.bricks_left = 0
+  self.combo = 0
+  self.combo_time_left = 0
+  self.shake_cooldown = 0
+  self.clear_time = 0
+  if self.hud_synced then
+    sync_hud(self)
+    sync_style(self)
+    msg.post(HUD_URL, MSG_GAME_READY)
+    msg.post("#shake", MSG_SHAKE_STOP)
+  end
+end
+
+local function start_playing(self)
+  clear_level(self)
+  self.state = "playing"
+  self.score = 0
+  self.lives = LIVES_START
+  self.bricks_left = 0
+  self.combo = 0
+  self.combo_time_left = 0
+  msg.post(HUD_URL, MSG_GAME_START)
+  sync_hud(self)
+  build_level(self)
+  spawn_ball(self)
+end
+
+local function begin_level_clear(self)
+  self.state = "level_clear"
+  self.clear_time = 0
+  self.clear_duration = CLEAR_DURATION[juice.mode_index] or CLEAR_DURATION[3]
+  clear_balls(self)
+  spawn_clear_confetti(self)
+  self.menu_open = false
+  sync_style(self)
+  msg.post(HUD_URL, MSG_LEVEL_CLEAR, {
+    score = self.score,
+    duration = self.clear_duration,
+  })
+  emit_shake(self, "clear", true)
+end
+
+local function finish_level(self)
+  if self.state ~= "level_clear" then
+    return
+  end
+  self.state = "win"
+  self.clear_time = 0
+  msg.post(HUD_URL, MSG_GAME_WIN, {score = self.score})
+end
+
+local function set_style(self, index)
+  local old_mode = juice.mode_index
+  juice.set_mode(index, true)
+  if old_mode == juice.mode_index then
+    sync_style(self)
+    return
+  end
+
+  if juice.is_off() then
+    msg.post("#shake", MSG_SHAKE_STOP)
+    clear_effects(self)
+  elseif old_mode == 3 then
+    self.trail_ids = delete_ids(self.trail_ids)
+  end
+  self.shake_cooldown = 0
+  sync_style(self)
+end
+
+local function point_in(zone, action)
+  local x = action.x
+  local y = action.y
+  if type(x) ~= "number" or type(y) ~= "number" then
+    return false
+  end
+  return x >= zone.min_x and x <= zone.max_x
+    and y >= zone.min_y and y <= zone.max_y
+end
+
+local function handle_menu_tap(self, action)
+  if point_in(STYLE_BUTTON, action) then
+    set_menu_open(self, false)
+    return
+  end
+  for _, row in ipairs(STYLE_ROWS) do
+    if point_in(row, action) then
+      set_style(self, row.index)
+      set_menu_open(self, false)
+      return
+    end
+  end
+end
+
+function init(self)
+  msg.post(".", "acquire_input_focus")
+  juice.load()
+  self.brick_ids = {}
+  self.ball_ids = {}
+  self.shard_ids = {}
+  self.trail_ids = {}
+  self.menu_open = false
+  self.score = 0
+  self.lives = LIVES_START
+  self.bricks_left = 0
+  self.combo = 0
+  self.combo_time_left = 0
+  self.shake_cooldown = 0
+  self.prune_cooldown = 0
+  self.clear_time = 0
+  self.hud_synced = false
+  reset_game(self)
+end
+
+function update(self, dt)
+  if not self.hud_synced then
+    self.hud_synced = true
+    sync_hud(self)
+    sync_style(self)
+    msg.post(HUD_URL, MSG_GAME_READY)
+  end
+
+  self.shake_cooldown = math.max(0, self.shake_cooldown - dt)
+  self.prune_cooldown = self.prune_cooldown - dt
+  if self.prune_cooldown <= 0 then
+    self.prune_cooldown = 0.10
+    self.shard_ids = prune_ids(self.shard_ids)
+    self.trail_ids = prune_ids(self.trail_ids)
+    self.ball_ids = prune_ids(self.ball_ids)
+  end
+
+  if self.state == "playing" and self.combo > 0 then
+    self.combo_time_left = self.combo_time_left - dt
+    if self.combo_time_left <= 0 then
+      reset_combo(self)
+    end
+  end
+
+  if self.state == "level_clear" then
+    self.clear_time = self.clear_time + dt
+    if self.clear_time >= self.clear_duration then
+      finish_level(self)
+    end
+  end
+end
+
+function on_message(self, message_id, message, sender)
+  if message_id == MSG_BRICK_DESTROYED then
+    if self.state ~= "playing" then
+      return
+    end
+    self.bricks_left = self.bricks_left - 1
+    local start_hp = message.start_hp or 1
+    local base_points = SCORE_BY_HP[start_hp] or 50
+    self.combo = self.combo + 1
+    self.combo_time_left = COMBO_WINDOW
+    local mult = combo_multiplier(self.combo)
+    local points = base_points * mult
+    self.score = self.score + points
+    msg.post(HUD_URL, MSG_UPDATE_SCORE, {score = self.score})
+    msg.post(HUD_URL, MSG_UPDATE_COMBO, {chain = self.combo, mult = mult})
+
+    local pos = message.pos or vmath.vector3(320, 500, 0)
+    local anim = message.anim or hash("brick_red")
+    spawn_destroy_shards(self, pos, anim, message.impact, message.velocity)
+    show_popup(self, pos, points)
+
+    if self.bricks_left <= 0 then
+      begin_level_clear(self)
+    else
+      emit_shake(self, "destroy", false)
+    end
+  elseif message_id == MSG_BALL_LOST then
+    if self.state ~= "playing" then
+      return
+    end
+    local lost_id = message.ball_id
+    local lost_pos = message.pos
+    for i = #self.ball_ids, 1, -1 do
+      if self.ball_ids[i] == lost_id then
+        table.remove(self.ball_ids, i)
+      end
+    end
+    self.ball_ids = prune_ids(self.ball_ids)
+    if active_ball_count(self) > 0 then
+      return
+    end
+
+    self.lives = self.lives - 1
+    msg.post(HUD_URL, MSG_UPDATE_LIVES, {lives = self.lives})
+    spawn_sparks(self, lost_pos, juice.is_overdrive() and 6 or 4, 130, 0.35, 0.10)
+    reset_combo(self)
+    emit_shake(self, "lost", false)
+    if self.lives > 0 then
+      spawn_ball(self)
+    else
+      self.state = "lose"
+      self.menu_open = false
+      sync_style(self)
+      msg.post(HUD_URL, MSG_GAME_OVER, {score = self.score})
+    end
+  elseif message_id == MSG_PADDLE_HIT then
+    if self.state == "playing" and not juice.is_off() then
+      spawn_sparks(self, message.pos, juice.is_overdrive() and 6 or 4, 145, 0.24, 0.09)
+      msg.post(PADDLE_SCRIPT_URL, "paddle_impact", {
+        strength = juice.is_overdrive() and 1.0 or 0.65,
+      })
+      emit_shake(self, "paddle", false)
+    end
+  elseif message_id == MSG_WALL_HIT then
+    if self.state == "playing" and not juice.is_off() then
+      spawn_sparks(self, message.pos, juice.is_overdrive() and 3 or 2, 95, 0.18, 0.07)
+      if juice.is_overdrive() then
+        emit_shake(self, "wall", false)
+      end
+    end
+  elseif message_id == MSG_TRAIL_EMIT then
+    if message.pos then
+      spawn_trail(self, message.pos)
+    end
+  end
+end
+
+function on_input(self, action_id, action)
+  if not action or not action.pressed then
+    return
+  end
+  if action_id == hash("juice_menu") then
+    set_menu_open(self, not self.menu_open)
+    return
+  end
+  if action_id == hash("juice_1") then
+    set_style(self, 1)
+    return
+  elseif action_id == hash("juice_2") then
+    set_style(self, 2)
+    return
+  elseif action_id == hash("juice_3") then
+    set_style(self, 3)
+    return
+  end
+
+  if action_id == hash("touch") then
+    if point_in(STYLE_BUTTON, action) then
+      set_menu_open(self, not self.menu_open)
+      return
+    end
+    if self.menu_open then
+      handle_menu_tap(self, action)
+      return
+    end
+    if self.state == "start" then
+      start_playing(self)
+    elseif self.state == "playing" then
+      launch_balls(self)
+    elseif self.state == "level_clear" then
+      if self.clear_time >= CLEAR_TAP_DELAY then
+        finish_level(self)
+      end
+    elseif self.state == "win" or self.state == "lose" then
+      reset_game(self)
+    end
+  end
+end
+
+function final(self)
+  clear_level(self)
+end
+
